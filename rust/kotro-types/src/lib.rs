@@ -20,9 +20,9 @@ pub use envelope::{
     envelope_digest, key_id_for_public_key, signing_domain_for, signing_input, unsigned_value,
     AgentScope, Budgets, Capabilities, Delegation, DelegationSigner, DestinationCapability,
     EnvelopePrincipal, EnvelopeSignature, LandAuthority, LandMode, ParentRef, RepositoryAuthority,
-    TaskEnvelope, ToolCapability, API_VERSION, API_VERSION_V1ALPHA1, API_VERSION_V1ALPHA2,
-    HARD_MAX_DEPTH, KIND, SIGNING_DOMAIN_V1ALPHA1, SIGNING_DOMAIN_V1ALPHA2,
-    API_VERSION as ENVELOPE_API_VERSION, KIND as ENVELOPE_KIND,
+    TaskEnvelope, ToolCapability, API_VERSION, API_VERSION as ENVELOPE_API_VERSION,
+    API_VERSION_V1ALPHA1, API_VERSION_V1ALPHA2, HARD_MAX_DEPTH, KIND, KIND as ENVELOPE_KIND,
+    SIGNING_DOMAIN_V1ALPHA1, SIGNING_DOMAIN_V1ALPHA2,
 };
 pub use event::{EventKind, KotroEvent, KotroEventV1, EVENT_SCHEMA_VERSION};
 pub use identity::{AgentIdentity, Principal, TaskId};

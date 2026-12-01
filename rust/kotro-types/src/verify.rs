@@ -374,7 +374,10 @@ fn validate_shape(envelope: &TaskEnvelope) -> Result<(), TaskReason> {
                 .repository
                 .as_ref()
                 .ok_or(TaskReason::TaskSchemaInvalid)?;
-            let land = envelope.land.as_ref().ok_or(TaskReason::TaskSchemaInvalid)?;
+            let land = envelope
+                .land
+                .as_ref()
+                .ok_or(TaskReason::TaskSchemaInvalid)?;
             validate_repository(repo)?;
             let _ = land.mode;
         }
