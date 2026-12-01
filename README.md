@@ -66,8 +66,7 @@
 | **LLM proxy** | Scans/redacts provider HTTP (`/v1/chat/completions`, `/v1/messages`); OpenAI ⇄ Anthropic translation |
 | **`KOTRO_MODE`** | `disabled` / `audit` / `enforce` on both planes; kill switch still halts when engaged |
 | **Flight recorder** | Local tape of decisions — export from `:9090` |
-| **Escape Lab** | CI-gated adversarial corpus — evolving into [Control Lab](docs/roadmap/KOTRO-CONTROL-LAB.md) (multi-backend) |
-| **Permit** | **Experimental / frozen** — fail-closed `run --permit` remains in-tree; no further product expansion — [freeze notice](docs/roadmap/KOTRO-PERMIT-README.md) |
+| **Escape Lab** | CI-gated adversarial corpus (15 scenarios; 14 HTTP-measured) — [`ESCAPE-LAB-MATRIX.md`](docs/security/ESCAPE-LAB-MATRIX.md) |
 
 ### 30-second install
 
@@ -209,15 +208,9 @@ Kotro is deliberately narrow: a **local coding-agent control plane** (MCP + LLM 
 | **[Portkey](https://github.com/Portkey-AI/gateway)** | Heavier production guardrails / managed options | Third party or heavier ops footprint |
 | **Hosted gateways** | Zero infra | A third party sees traffic |
 
-**Compose, don’t pretend:** for process/network isolation, pair Kotro with Docker / Nono / Anthropic sandbox-runtime — Kotro owns the transaction tape and (next) **comparable measurement**. **Permit is experimental and frozen** — see [freeze notice](docs/roadmap/KOTRO-PERMIT-README.md). Primary OSS bet: [Control Lab](docs/roadmap/KOTRO-CONTROL-LAB.md).
+**Compose, don’t pretend:** for OS process/network isolation, pair Kotro with Docker, Nono, or Anthropic `sandbox-runtime` — Kotro owns protocol-level MCP governance, LLM stream redaction/caching, and the local flight recorder.
 
-Long-form comparison (dated stats, who should use which): [`docs/launch/competitive-honesty.md`](docs/launch/competitive-honesty.md). Sequencing: [`docs/roadmap/CONSOLIDATED-NEXT-STEPS.md`](docs/roadmap/CONSOLIDATED-NEXT-STEPS.md). MCP method matrix: [`docs/security/MCP-COMPATIBILITY.md`](docs/security/MCP-COMPATIBILITY.md).
-
-### Control Lab (next) & Permit (frozen)
-
-**Next:** vendor-neutral suite — same attacks/benign tasks across `none` / Docker / Nono / Anthropic srt / Kotro → prevented vs detect-only vs bypassed vs false positives. Spec: [`docs/roadmap/KOTRO-CONTROL-LAB.md`](docs/roadmap/KOTRO-CONTROL-LAB.md).
-
-**Permit** (`run --permit`, broker, receipts) stays in the binary as **experimental / code-frozen**. Do not treat it as the star roadmap. Honesty: [`docs/launch/PERMIT-ALPHA-CLAIMS.md`](docs/launch/PERMIT-ALPHA-CLAIMS.md).
+Detailed positioning: [`docs/launch/competitive-honesty.md`](docs/launch/competitive-honesty.md) · MCP method matrix: [`docs/security/MCP-COMPATIBILITY.md`](docs/security/MCP-COMPATIBILITY.md) · Forward roadmap & experimental tracks: [`ROADMAP.md`](ROADMAP.md).
 
 ### About the 99.3% upstream-token figure
 
@@ -336,57 +329,59 @@ aider --model anthropic/claude-3-5-sonnet-20241022 --openai-api-base http://loca
 
 ---
 
-## Architecture
+## Architecture & Design Decisions
 
-```
+```text
 IDE / Agent  →  kotro-proxy (:8080)
-                 ├─ injection scan · redaction · loop / budget
-                 ├─ cache · compress · tool cache
-                 ├─ /v1/chat/completions
-                 ├─ /v1/messages
-                 └─ /v1/*  (passthrough)
+                 ├─ injection scan · streaming PII redaction · loop / budget
+                 ├─ redb prompt-state cache · context compressor · tool cache
+                 ├─ /v1/chat/completions  (OpenAI SSE)
+                 ├─ /v1/messages          (Anthropic SSE, bidirectional translation)
+                 └─ /v1/*                 (hyper passthrough)
                         ↓
                  upstream (OpenAI, Anthropic, Ollama, mock, …)
 ```
 
-Launch docs: [Week 1 distribution](docs/launch/WEEK1-DISTRIBUTION.md) · [Dev.to article (cost → security)](docs/launch/devto-article-3-savings-then-security.md) · [Viral packaging notes](docs/launch/VIRAL-README-PLAYBOOK.md)
+Key architectural trade-offs ([full Rust architecture map](docs/RUST-ARCHITECTURE.md)):
+- **Single local Rust binary (`axum` + `hyper` + `redb`), no SaaS:** Prompts, tool schemas, and secrets never leave the developer machine unless forwarded to the configured provider.
+- **Compile-time RAII cancellation (Go → Rust rewrite):** Dropping a client-disconnected `axum` response stream automatically drops the upstream `hyper` body stream and releases buffers without Go's manual watchdog goroutines.
+- **Fail-closed governance precedence:** `POST /api/kill-switch` unconditionally halts both MCP and LLM planes, outranking `KOTRO_MODE` (`enforce | audit | disabled`).
+- **Prefix-preserving cache keys (`window_n`):** Hashing stable recent turns avoids mutating upstream prompt prefixes so provider KV prefix caching still fires on cache misses.
 
-## Cancel-storm leak audit
+## Performance & Leak Benchmarks (Rust `v0.6.3`)
 
-```bash
-brew install k6
-make cancel-audit
-```
+Measured locally on Apple M3 (`cargo bench`, `make rust-cancel-audit`, `scripts/bench/run.sh`):
 
-## Rust (shipping target)
-
-```bash
-cd rust && cargo test && cargo run -p kotro-proxy
-```
-
-Architecture map: [docs/RUST-ARCHITECTURE.md](docs/RUST-ARCHITECTURE.md)
-
-The Go tree under `internal/` is frozen at **[v0.1.0-go](https://github.com/kotro-labs/kotro-proxy-engine/releases/tag/v0.1.0-go)** as a behavioral reference — not the runtime you should ship.
-
-## Benchmarks
+| Benchmark | Result | What It Proves |
+|---|---|---|
+| **MCP hot path** (`admitted_validate_plus_policy`) | **`6.29 µs`** mean (~159K/sec/core) | Bounded JSON Schema + policy evaluation adds negligible latency to `tools/call` |
+| **Bounded schema pool saturation** (64 concurrent bursts) | **`17.0 ms`**, fail-closed rejections verified | Protects local proxy CPU under pathological payload bursts |
+| **Idle memory footprint** (release binary) | **`32.4 MB` RSS** | Lightweight always-on local sidecar |
+| **100-VU Cancel-Storm leak audit** (`30s` mid-stream aborts) | **Thread delta `-21` (`<= 0` PASS)** · **RSS creep `+18.3 MB` (`<= 64 MB` PASS)** | RAII stream drop reclaims tasks and buffers cleanly under client aborts |
+| **k6 SSE streaming load** (`hit` 50 VUs / `miss` 30 VUs, 20s) | **`242 req/s` hit** (`p50 175ms`, `0.00%` err) · **`118 req/s` miss** (`p50 197ms`, `0.00%` err) | Zero errors under concurrent multi-frame SSE replay & `redb` cache writes |
+| **Rust workspace verification** | **`444` passing tests** (`0` failed) · `cargo audit` & `cargo deny` green | Full unit, integration, Escape Lab, and supply-chain gates |
 
 ```bash
-make load-test
-make eval-suite
+cd rust && cargo test --workspace
+cd rust && cargo bench -p kotro-proxy --bench mcp_hot_path
+make rust-cancel-audit     # 100-VU k6 cancel-storm thread & RSS leak audit
+make load-test             # k6 SSE cache-hit / cache-miss / mixed load suite
 ```
 
-Results: [benchmarks/eval-suite/RESULTS.md](benchmarks/eval-suite/RESULTS.md). Threat model: [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md). Escape Lab matrix / scoreboard: [ESCAPE-LAB-MATRIX.md](docs/security/ESCAPE-LAB-MATRIX.md) · [ESCAPE-LAB-SCOREBOARD.md](docs/security/ESCAPE-LAB-SCOREBOARD.md). MCP compatibility: [MCP-COMPATIBILITY.md](docs/security/MCP-COMPATIBILITY.md).
+Full methodology & historical provider baselines: [benchmarks/eval-suite/RESULTS.md](benchmarks/eval-suite/RESULTS.md) · Threat model: [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) · Escape Lab: [ESCAPE-LAB-MATRIX.md](docs/security/ESCAPE-LAB-MATRIX.md) · MCP compatibility: [MCP-COMPATIBILITY.md](docs/security/MCP-COMPATIBILITY.md).
+
+The Go tree under `internal/` is frozen at **[v0.1.0-go](https://github.com/kotro-labs/kotro-proxy-engine/releases/tag/v0.1.0-go)** as a behavioral reference — not the shipping runtime.
 
 ## Project layout
 
-```
-rust/kotro-proxy/    Active Rust implementation
-cmd/mockupstream/    Offline OpenAI + Anthropic SSE mock
-docs/launch/         Demo scripts, HN / Dev.to assets
-internal/            Frozen Go reference
-scripts/             install, demos, benches
+```text
+rust/                Shipping Rust workspace (kotro-proxy, kotro-core, kotro-types, kotro-schema)
+cmd/mockupstream/    Offline OpenAI + Anthropic SSE mock server
+benchmarks/          k6 cancel-storm leak audit & eval suite
+internal/            Frozen Go reference (v0.1.0-go)
+scripts/             install, demos, benches, Escape Lab runner
 ```
 
 ## License
 
-[MIT](LICENSE) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md) · [Threat model](docs/security/THREAT-MODEL.md)
+[MIT](LICENSE) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md) · [Threat model](docs/security/THREAT-MODEL.md)

@@ -1,10 +1,10 @@
-# Kotro Proxy Engine — Rust Architecture Map (Phase 2)
+# Kotro Proxy Engine — Rust Architecture (`v0.6.3`)
 
-This document translates the **verified Go Phase 1 semantics** into a zero-cost Rust implementation suitable for cross-compilation, arXiv publication, and production deployment without a garbage collector.
+This document describes the shipping **Rust implementation** (`rust/` workspace: `kotro-proxy`, `kotro-core`, `kotro-types`, `kotro-schema`), ported from the frozen Go `v0.1.0-go` reference to deliver deterministic RAII stream cancellation, zero-copy framing, and a single-binary deployment without a garbage collector.
 
-## Go → Rust semantic contract
+## Go (`v0.1.0-go`) → Rust (`v0.6.3`) semantic contract
 
-The Go reference on `main` is the **source of truth**. Every Rust module must preserve these invariants (validated by 35+ Go tests and the cancel-storm pprof audit):
+The frozen Go implementation under `internal/` established the initial protocol and storage contract. The shipping Rust workspace preserves those invariants while adding MCP action governance (`mcp-wrap`), `KOTRO_MODE` / kill-switch controls, and bounded JSON Schema admission:
 
 | Invariant | Go implementation | Rust target |
 |-----------|-------------------|-------------|
@@ -312,20 +312,8 @@ Single static binary (~8–12 MB) with no libc dependency on musl targets.
 
 ---
 
-## Whitepaper outline (arXiv draft)
+## Production verification
 
-1. **Problem:** Local LLM agent proxies must intercept SSE without buffering; generic reverse proxies fail on TTFB and leak goroutines on cancel.
-2. **Go reference:** Asymmetric pipe + watchdog; empirical 0-goroutine delta (k6 + pprof).
-3. **Rust translation:** RAII cancellation, `bytes::Bytes` zero-copy framing, redb MVCC cache.
-4. **Evaluation:** Latency (TTFB), throughput (k6), memory (heaptrack), cancel-storm goroutine/thread count.
-5. **Conclusion:** Compile-time ownership eliminates watchdog complexity while preserving semantic cache fidelity.
-
----
-
-## Next implementation PR (Rust Phase 2.1)
-
-1. `cache/encoding.rs` — **done in scaffold** (Go parity tests)
-2. `cache/store.rs` — redb open/get/put/delete
-3. Port Go `stream_test.go` vectors to `sse/frame.rs`
-
-Then vertical slice: OpenAI cache miss → store → cache hit replay.
+- **Workspace tests:** `cd rust && cargo test --workspace` (`444` passing tests across `kotro-proxy`, `kotro-core`, `kotro-schema`, `kotro-types`).
+- **Supply-chain gates:** `cargo audit` + `cargo deny check advisories bans licenses sources` (CI-enforced in `.github/workflows/rust-supply-chain.yml`).
+- **Concurrency & performance:** Criterion `mcp_hot_path` micro-benchmarks (`6.29 µs` schema + policy validation), `make rust-cancel-audit` (100-VU k6 cancel-storm with zero post-warmup thread growth), and `make load-test`. See [`benchmarks/eval-suite/RESULTS.md`](../benchmarks/eval-suite/RESULTS.md) for full measured numbers.

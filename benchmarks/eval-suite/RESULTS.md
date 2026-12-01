@@ -1,22 +1,24 @@
-# Kotro Proxy — Eval Suite Results
+# Kotro Proxy — Eval Suite & Rust Benchmark Results
 
-> **Last updated:** 2026-08-04 (Rust `v0.6.3` launch hygiene).  
-> DeepSeek API scenarios below are a **historical baseline** from the Go reference era. Re-run live provider numbers with `make eval-suite` (requires `DEEPSEEK_API_KEY`). Correctness today is gated by `cargo test` + Escape Lab, not by replaying this DeepSeek table on every commit.
+> **Last updated:** 2026-11-30 (Rust `v0.6.3`, Apple M3, macOS).  
+> Live Rust micro-benchmarks, cancel-storm leak audits, and k6 load numbers below were measured directly on the shipping `v0.6.3` release binary. The DeepSeek API table further down is preserved as a **historical baseline** from the Go reference era.
 
 ---
 
-## Summary
+## Summary (Rust `v0.6.3` — Verified Local Measurements)
 
-| Metric | Value |
-|--------|-------|
-| Upstream token reduction (DeepSeek, 3-turn historical) | **99.3%** (provider prefix cache; see caveat below) |
-| Local proxy cache hits (that historical benchmark) | 0/3 turns — each turn had new content |
-| Redaction unit tests | 17/17 (`guardrail/redactor.rs`) |
-| Injection unit tests | 16/16 (`guardrail/injection.rs`) |
-| Budget unit tests | 11/11 (`budget/mod.rs`) |
-| Rust `kotro-proxy` lib suite | **336 passed, 1 ignored, 0 failed** (2026-08-02) |
-| Companion crates | `kotro-types` 19 · `kotro-schema` 18 · `kotro-core` 24 |
-| Escape Lab corpus | **15** scenarios valid; **14/14** HTTP-measured match declared behaviour |
+| Metric | Value | Command |
+|--------|-------|---------|
+| MCP hot path (`admitted_validate_plus_policy`) | **`6.29 µs`** (`[6.287 µs, 6.301 µs]`, ~159K/s/core) | `cd rust && cargo bench -p kotro-proxy --bench mcp_hot_path` |
+| Schema pool saturation (64 concurrent bursts) | **`17.0 ms`**, fail-closed rejections verified | `cd rust && cargo bench -p kotro-proxy --bench mcp_hot_path` |
+| Idle memory footprint (release binary) | **`32.4 MB` RSS** (`33,184 KB`) | `bin/kotro-proxy` idle |
+| 100-VU Cancel-Storm leak audit (`30s` aborts) | **Thread delta `-21` (`<= 0` PASS)** · **RSS creep `+18.3 MB` (`<= 64 MB` PASS)** | `make rust-cancel-audit` |
+| k6 SSE cache-hit load (50 VUs, 20s, paced replay) | **`242 req/s`** · `p50 175ms` · `p95 334ms` · **`0.00%` errors** (`9,750/9,750`) | `bash scripts/bench/run.sh hit` |
+| k6 SSE cache-miss load (30 VUs, 20s, full intercept) | **`118 req/s`** · `p50 197ms` · `p95 233ms` · **`0.00%` errors** (`4,772/4,772`) | `bash scripts/bench/run.sh miss` |
+| Rust workspace test suite | **`444` passed, `0` failed, `1` ignored** (`kotro-proxy` 369+3 · `kotro-types` 30 · `kotro-core` 24 · `kotro-schema` 18) | `cd rust && cargo test --workspace` |
+| Supply-chain policy (`audit` + `deny`) | **`advisories ok, bans ok, licenses ok, sources ok`** | `cargo audit` + `cargo deny` |
+| Escape Lab corpus | **15** scenarios valid; **14/14** HTTP-measured match declared behaviour | `python3 scripts/escape-lab.py --validate` |
+| Upstream token reduction (DeepSeek, 3-turn historical) | **99.3%** (provider prefix cache; see caveat below) | `make eval-suite` |
 
 **Read the 99.3% number carefully.** In that historical DeepSeek run every turn had new content, so Kotro's own local cache missed every turn — each request was forwarded upstream. The 99.3% reduction is DeepSeek's server-side prefix cache on Turns 2 and 3; Kotro's contribution is keeping the request shape stable so upstream prefix caching can fire. Kotro's local cache is a second, independent savings layer on genuinely repeated prompts (retries, shared fixtures). That scenario is demonstrated by `make demo-savings` (~68%), not by the DeepSeek table below.
 
@@ -31,8 +33,8 @@ These are what a reader should re-run before trusting launch claims. They do not
 ### Rust unit suite
 
 ```bash
-cd rust && cargo test -p kotro-proxy --lib
-# expected: 336 passed; 0 failed; 1 ignored
+cd rust && cargo test --workspace
+# verified 2026-11-30: 444 passed; 0 failed; 1 ignored (kotro-proxy: 369 lib + 3 doc)
 ```
 
 The single ignored test is a timing gate (`corpus::in_process_admitted_schema_policy_under_5ms_p95`); stable numbers live in the Criterion bench `mcp_hot_path`.

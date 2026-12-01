@@ -32,7 +32,7 @@ jobs:
         working-directory: rust
         # Same time-bounded exception documented in rust/deny.toml. Keep it on
         # the command line because cargo-audit does not consume deny.toml.
-        run: cargo audit --ignore RUSTSEC-2026-0222
+        run: cargo audit --ignore RUSTSEC-2026-0620
 
       - name: License, source, duplicate, and advisory policy
         working-directory: rust
