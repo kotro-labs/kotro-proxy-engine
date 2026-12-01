@@ -1247,7 +1247,7 @@ mod tests {
     }
 
     fn sha40(nibble: char) -> String {
-        std::iter::repeat(nibble).take(40).collect()
+        std::iter::repeat_n(nibble, 40).collect()
     }
 
     fn sample_v1alpha2(sk: &SigningKey) -> TaskEnvelope {
